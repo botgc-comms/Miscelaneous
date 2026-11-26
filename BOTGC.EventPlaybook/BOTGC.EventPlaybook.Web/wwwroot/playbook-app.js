@@ -6461,7 +6461,7 @@
 
   function renderArtworkStudio(event) {
     const ideaMode = isEventIdea(event);
-    const retainedArtworkThumbnail = event.publishedCataloguePosterThumbnail || event.cataloguePosterThumbnail || '';
+    const retainedArtworkThumbnail = event.cataloguePosterThumbnail || event.publishedCataloguePosterThumbnail || '';
     return `
       <section class="workflow-strip" aria-label="Poster creation workflow">
         <div class="workflow-step active" data-step="1"><span>1</span><strong>Brief</strong><small>Event & style</small></div>
@@ -8182,7 +8182,7 @@
     const milestoneLabel = item.deadlineCode ? (MILESTONE_LABELS[item.deadlineCode] ?? item.deadlineCode) : 'No milestone';
     const owner = taskState.assignee || (item.defaultOwnerRoleId ? roleById(item.defaultOwnerRoleId)?.name : '') || 'Awaiting owner';
     const detail = getTaskDetail(item, event);
-    const artwork = event.publishedCataloguePosterThumbnail || event.cataloguePosterThumbnail || '';
+    const artwork = event.cataloguePosterThumbnail || event.publishedCataloguePosterThumbnail || '';
     const eventTone = dashboardEventTone(event);
     const completionControl = taskCompletionControl(item, event, taskState);
     return `
@@ -8589,9 +8589,9 @@
 
   function catalogueArtworkNeedsRecovery(event) {
     const failedSources = event?.id ? failedCatalogueArtworkSources.get(event.id) : null;
-    const preferredArtwork = event?.publishedCataloguePosterThumbnail || event?.cataloguePosterThumbnail || '';
+    const preferredArtwork = event?.cataloguePosterThumbnail || event?.publishedCataloguePosterThumbnail || '';
     if (preferredArtwork && failedSources?.has(preferredArtwork)) return true;
-    const selectedArtwork = [event?.publishedCataloguePosterThumbnail, event?.cataloguePosterThumbnail]
+    const selectedArtwork = [event?.cataloguePosterThumbnail, event?.publishedCataloguePosterThumbnail]
       .find(source => source && !failedSources?.has(source)) || '';
     return !selectedArtwork || !isDurableCatalogueArtworkSource(selectedArtwork);
   }
@@ -8600,18 +8600,18 @@
     const failedSources = failedCatalogueArtworkSources.get(event?.id) ?? new Set();
     const candidates = [
       {
-        source: event?.publishedCataloguePosterThumbnail,
-        sourceIsSquare: event?.publishedCataloguePosterSourceIsSquare ?? event?.cataloguePosterSourceIsSquare,
-        outputId: event?.publishedCataloguePosterSourceOutputId ?? event?.cataloguePosterSourceOutputId,
-        thumbnailMode: event?.publishedCataloguePosterThumbnailMode ?? event?.cataloguePosterThumbnailMode,
-        published: true
-      },
-      {
         source: event?.cataloguePosterThumbnail,
         sourceIsSquare: event?.cataloguePosterSourceIsSquare,
         outputId: event?.cataloguePosterSourceOutputId,
         thumbnailMode: event?.cataloguePosterThumbnailMode,
         published: false
+      },
+      {
+        source: event?.publishedCataloguePosterThumbnail,
+        sourceIsSquare: event?.publishedCataloguePosterSourceIsSquare ?? event?.cataloguePosterSourceIsSquare,
+        outputId: event?.publishedCataloguePosterSourceOutputId ?? event?.cataloguePosterSourceOutputId,
+        thumbnailMode: event?.publishedCataloguePosterThumbnailMode ?? event?.cataloguePosterThumbnailMode,
+        published: true
       }
     ];
     return candidates.find(candidate => candidate.source && !failedSources.has(candidate.source)) ?? null;

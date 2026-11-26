@@ -143,6 +143,9 @@ builder.Services.AddSingleton<IPlaybookAssistantService, PlaybookAssistantServic
 builder.Services.AddSingleton<PrototypePersistenceStore>();
 builder.Services.AddSingleton<ISharedPlaybookStateStore>(services => services.GetRequiredService<PrototypePersistenceStore>());
 builder.Services.AddSingleton<IPosterSessionStore>(services => services.GetRequiredService<PrototypePersistenceStore>());
+builder.Services.AddSingleton<CatalogueArtworkReconciler>();
+builder.Services.AddSingleton<ICatalogueArtworkReconciler>(services => services.GetRequiredService<CatalogueArtworkReconciler>());
+builder.Services.AddHostedService(services => services.GetRequiredService<CatalogueArtworkReconciler>());
 builder.Services
     .AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(dataProtectionDirectory));
@@ -1523,6 +1526,7 @@ app.MapPut("/api/poster/session", async (
     string key,
     SavePosterSessionRequest request,
     IPosterSessionStore store,
+    ICatalogueArtworkReconciler catalogueArtworkReconciler,
     CancellationToken cancellationToken) =>
 {
     if (string.IsNullOrWhiteSpace(key)) return Results.BadRequest(new { error = "A session key is required." });
@@ -1540,6 +1544,10 @@ app.MapPut("/api/poster/session", async (
         request.ExpectedRevision,
         request.Session,
         cancellationToken);
+    if (!result.Conflict)
+    {
+        await catalogueArtworkReconciler.RecoverEventAsync(key.Trim(), cancellationToken);
+    }
     return result.Conflict ? Results.Conflict(result.Document) : Results.Ok(result.Document);
 });
 

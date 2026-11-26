@@ -58,6 +58,16 @@ public sealed class PersistentStorageMaintenanceService(
             }
         }
 
+        // Catalogue cards can intentionally retain a previously selected image
+        // after a Communications Centre session moves on to a new generation.
+        // Those references are just as authoritative as session references and
+        // must never be treated as orphaned during a deployment restart.
+        CollectArtworkReferencesFromFile(
+            Path.Combine(_dataDirectory, "shared-playbook-state.json"),
+            artworkDirectory,
+            referencedArtwork,
+            "shared event catalogue state");
+
         // A completed artwork write is followed by a session update. Retaining
         // recent unreferenced files avoids racing an interrupted deployment;
         // older versions absent from every current session are disposable.
@@ -82,6 +92,24 @@ public sealed class PersistentStorageMaintenanceService(
         {
             var artworkPath = metadataPath[..^".content-type".Length];
             if (!File.Exists(artworkPath)) TryDelete(metadataPath, ref deletedFiles, ref reclaimedBytes);
+        }
+    }
+
+    private void CollectArtworkReferencesFromFile(
+        string path,
+        string artworkDirectory,
+        HashSet<string> referencedArtwork,
+        string description)
+    {
+        if (!File.Exists(path)) return;
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+            CollectArtworkReferences(document.RootElement, artworkDirectory, referencedArtwork);
+        }
+        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(exception, "Could not inspect {Description} during storage maintenance.", description);
         }
     }
 

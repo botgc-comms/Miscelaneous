@@ -65,6 +65,22 @@ test('a failed published image immediately falls back and forces repair from the
   assert.match(source, /data-catalogue-artwork-event-id=/);
 });
 
+test('the latest catalogue selection is shown ahead of an older published campaign image', () => {
+  const selectArtwork = Function(
+    `'use strict';\nconst failedCatalogueArtworkSources = new Map();\n${functionSource('selectCatalogueArtwork')}\nreturn selectCatalogueArtwork;`
+  )();
+  const selected = selectArtwork({
+    id: 'event-1',
+    cataloguePosterThumbnail: '/api/poster/artwork?key=event-1&outputId=concept-3&version=new',
+    cataloguePosterSourceOutputId: 'concept-3',
+    publishedCataloguePosterThumbnail: '/api/poster/artwork?key=event-1&outputId=social&version=old',
+    publishedCataloguePosterSourceOutputId: 'social'
+  });
+
+  assert.equal(selected.outputId, 'concept-3');
+  assert.equal(selected.published, false);
+});
+
 test('recovery rejects broken stored references before persisting a replacement', () => {
   const recovery = functionSource('recoverMissingCatalogueArtwork');
   const probe = functionSource('catalogueArtworkSourceLoads');
