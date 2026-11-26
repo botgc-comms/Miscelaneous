@@ -6132,7 +6132,7 @@
       maybeOpenIntelligentGolfPlannerMatch(event);
     }
     if (state.activeView === 'artwork' && event) {
-      import('./poster-app.js?v=20261104-durable-catalogue-artwork-1')
+      import('./poster-app.js?v=20261123-durable-supporting-images-1')
         .then(module => module.mountPosterStudio({
           eventId: event.id,
           eventName: event.name,
@@ -6156,7 +6156,12 @@
             const existingIsSquare = target.cataloguePosterSourceIsSquare === true;
             const incomingIsSquare = artworkInfo.isSquare === true;
 
-            if (!existingIsSquare || incomingIsSquare) {
+            if (artworkInfo.preferred === true || !existingIsSquare || incomingIsSquare) {
+              const unchanged = target.cataloguePosterThumbnail === thumbnailDataUrl
+                && target.cataloguePosterSourceOutputId === (artworkInfo.outputId ?? null)
+                && target.cataloguePosterSourceIsSquare === incomingIsSquare
+                && target.cataloguePosterGenerationId === (artworkInfo.generationId ?? null);
+              if (unchanged) return;
               target.cataloguePosterThumbnail = thumbnailDataUrl;
               target.cataloguePosterSourceOutputId = artworkInfo.outputId ?? null;
               target.cataloguePosterSourceIsSquare = incomingIsSquare;
@@ -6504,6 +6509,7 @@
               <button class="text-button automatic-references-link" type="button" data-view="references">View or manage the Image Library</button>
             </div>
             <div id="supportingFilesList" class="supporting-files-list"></div>
+            <div id="supportingUploadError" class="source-design-upload-error hidden" role="alert"></div>
           </div>
           <div class="format-picker"><div><p class="section-kicker">Outputs</p><h3>Create the campaign in these formats</h3></div><div id="outputOptions" class="output-options"></div></div>
           <div class="campaign-start-actions">
@@ -8617,6 +8623,24 @@
     const artworkByOutput = storedSession.artworkByOutput && typeof storedSession.artworkByOutput === 'object'
       ? storedSession.artworkByOutput
       : {};
+    const concepts = Array.isArray(storedSession.concepts)
+      ? storedSession.concepts.filter(concept => isRecoverableCatalogueArtworkSource(concept?.artworkSource)
+        && !excludedSources.has(concept.artworkSource)
+        && (!storedSession.generationSnapshot?.id
+          || !concept.generationId
+          || concept.generationId === storedSession.generationSnapshot.id))
+      : [];
+    const selectedConcept = concepts.find(concept => concept.id === storedSession.selectedConceptId);
+    const concept = selectedConcept ?? concepts.sort((left, right) => (Number(left.index) || 0) - (Number(right.index) || 0))[0];
+    if (concept && Number(storedSession.workflowStep) <= 2) {
+      return {
+        source: concept.artworkSource,
+        outputId: concept.id ?? 'concept',
+        isSquare: false,
+        generationId: concept.generationId ?? storedSession.generationSnapshot?.id ?? null,
+        generatedAt: storedSession.contentUpdatedAt ?? storedSession.generationSnapshot?.generatedAt ?? storedSession.savedAt ?? null
+      };
+    }
     const selectedOutputIds = Array.isArray(storedSession.generationSnapshot?.selectedOutputIds)
       ? storedSession.generationSnapshot.selectedOutputIds
       : [];
@@ -8644,12 +8668,6 @@
       };
     }
 
-    const concepts = Array.isArray(storedSession.concepts)
-      ? storedSession.concepts.filter(concept => isRecoverableCatalogueArtworkSource(concept?.artworkSource)
-        && !excludedSources.has(concept.artworkSource))
-      : [];
-    const selectedConcept = concepts.find(concept => concept.id === storedSession.selectedConceptId);
-    const concept = selectedConcept ?? concepts.sort((left, right) => (Number(left.index) || 0) - (Number(right.index) || 0))[0];
     if (concept) {
       return {
         source: concept.artworkSource,
@@ -8696,7 +8714,7 @@
     }
 
     const event = state.events.find(candidate => candidate.id === eventId);
-    if (!event || (!options.force && !catalogueArtworkNeedsRecovery(event))) return false;
+    if (!event || (!options.force && !options.checkLatest && !catalogueArtworkNeedsRecovery(event))) return false;
 
     const recoveryRequest = (async () => {
       try {
@@ -8721,7 +8739,13 @@
 
         const target = state.events.find(candidate => candidate.id === eventId);
         if (!recovered || !isDurableCatalogueArtworkSource(recovered.source) || !target) return false;
-        if (!options.force && !catalogueArtworkNeedsRecovery(target)) return false;
+        if (!options.force && !options.checkLatest && !catalogueArtworkNeedsRecovery(target)) return false;
+
+        if (options.checkLatest
+          && target.cataloguePosterThumbnail === recovered.source
+          && target.cataloguePosterGenerationId === recovered.generationId) {
+          return false;
+        }
 
         const publishedArtworkIsSelected = Boolean(target.publishedCataloguePosterThumbnail);
         const publishedGenerationMatches = !target.publishedCataloguePosterGenerationId
@@ -8783,13 +8807,13 @@
   function scheduleMissingCatalogueArtworkRecovery(events) {
     const candidates = events.filter(event =>
       event?.id
-      && catalogueArtworkNeedsRecovery(event)
+      && !event.publishedCataloguePosterThumbnail
       && Date.now() - (catalogueArtworkRecoveryChecks.get(event.id) ?? 0) > 60_000);
     if (candidates.length === 0) return;
 
     const checkedAt = Date.now();
     for (const event of candidates) catalogueArtworkRecoveryChecks.set(event.id, checkedAt);
-    Promise.all(candidates.map(event => recoverMissingCatalogueArtwork(event.id)))
+    Promise.all(candidates.map(event => recoverMissingCatalogueArtwork(event.id, { checkLatest: true })))
       .then(results => {
         if (!results.some(Boolean)) return;
         saveState();

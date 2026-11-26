@@ -3106,6 +3106,11 @@ static void ValidatePosterArtworkId(string outputId, IPosterConfigurationService
         return;
     }
 
+    if (System.Text.RegularExpressions.Regex.IsMatch(outputId, "^supporting-[1-4]$", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+    {
+        return;
+    }
+
     posterConfiguration.GetOutput(outputId);
 }
 

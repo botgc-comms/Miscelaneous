@@ -30,7 +30,8 @@ test('catalogue cards recover a missing thumbnail from saved Communications Cent
   assert.match(recovery, /target\.cataloguePosterThumbnail = recovered\.source/);
   assert.match(recovery, /target\.publishedCataloguePosterThumbnail = recovered\.source/);
   assert.match(recovery, /target\.cataloguePosterRecoveredAt/);
-  assert.match(scheduling, /catalogueArtworkNeedsRecovery\(event\)/);
+  assert.match(scheduling, /!event\.publishedCataloguePosterThumbnail/);
+  assert.match(scheduling, /checkLatest:\s*true/);
   assert.match(scheduling, /saveState\(\)/);
   assert.match(catalogue, /scheduleMissingCatalogueArtworkRecovery\(\[\.\.\.ideas, \.\.\.sortedEvents\]\)/);
 });
@@ -83,6 +84,22 @@ test('newly completed artwork gives the catalogue a durable server reference', a
   assert.match(posterSource, /generationContext\.onArtworkReady\(catalogueArtworkSource/);
   assert.match(posterSource, /generationContext\.onSquareArtworkReady\(catalogueArtworkSource/);
   assert.match(posterSource, /session\.context\.onArtworkPublished\(catalogueArtworkSource/);
+  assert.match(posterSource, /notifyCatalogueConceptReady\(session, preferredConcept, session\.context\)/);
+  assert.match(posterSource, /preferred:\s*true/);
+});
+
+test('supporting uploads are persisted as shared artwork before entering the session', async () => {
+  const posterSource = await readFile(
+    new URL('../../BOTGC.EventPlaybook.Web/wwwroot/poster-app.js', import.meta.url),
+    'utf8');
+  const programSource = await readFile(
+    new URL('../../BOTGC.EventPlaybook.Web/Program.cs', import.meta.url),
+    'utf8');
+
+  assert.match(posterSource, /persistSupportingArtwork\(session, image/);
+  assert.match(posterSource, /writeServerArtwork\(session\.key, outputId, image\.dataUrl\)/);
+  assert.match(posterSource, /mergeStoredSupportingImages/);
+  assert.match(programSource, /\^supporting-\[1-4\]\$/);
 });
 
 test('recovery prefers finished square artwork and can fall back to the selected concept', () => {
@@ -108,4 +125,17 @@ test('recovery prefers finished square artwork and can fall back to the selected
     ]
   });
   assert.equal(concept.outputId, 'concept-2');
+
+  const newestDraft = selectRecoveredCatalogueArtwork({
+    workflowStep: 2,
+    selectedConceptId: null,
+    generationSnapshot: { id: 'generation-2' },
+    artworkByOutput: {
+      social: '/api/poster/artwork?key=event-1&outputId=social&version=old'
+    },
+    concepts: [
+      { id: 'concept-1', index: 0, generationId: 'generation-2', artworkSource: '/api/poster/artwork?key=event-1&outputId=concept-1&version=new' }
+    ]
+  });
+  assert.equal(newestDraft.outputId, 'concept-1');
 });

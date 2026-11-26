@@ -44,17 +44,12 @@ export function getSessionContentTimestamp(stored) {
         : parseTimestamp(stored.savedAt);
 }
 
-export function chooseNewestStoredSession(serverStored, browserStored, preferredGenerationId = '') {
+export function chooseNewestStoredSession(serverStored, browserStored) {
     if (!serverStored) return browserStored;
     if (!browserStored) return serverStored;
 
     const serverGenerationId = String(serverStored.generationSnapshot?.id ?? '');
     const browserGenerationId = String(browserStored.generationSnapshot?.id ?? '');
-    const preferredId = String(preferredGenerationId ?? '');
-    if (preferredId) {
-        if (serverGenerationId === preferredId && browserGenerationId !== preferredId) return serverStored;
-        if (browserGenerationId === preferredId && serverGenerationId !== preferredId) return browserStored;
-    }
 
     if (serverGenerationId && browserGenerationId && serverGenerationId !== browserGenerationId) {
         const serverGenerationTimestamp = parseTimestamp(serverStored.generationSnapshot?.generatedAt);
@@ -77,6 +72,31 @@ export function chooseNewestStoredSession(serverStored, browserStored, preferred
     return countRestorableArtwork(browserStored) > countRestorableArtwork(serverStored)
         ? browserStored
         : serverStored;
+}
+
+export function selectPreferredConcept(concepts, selectedConceptId = '', generationId = '') {
+    const current = Array.isArray(concepts)
+        ? concepts
+            .filter(concept => concept?.artworkSource)
+            .filter(concept => !generationId || !concept.generationId || concept.generationId === generationId)
+            .sort((left, right) => (Number(left.index) || 0) - (Number(right.index) || 0))
+        : [];
+    if (current.length === 0) return null;
+    return current.find(concept => concept.id === selectedConceptId) ?? current[0];
+}
+
+export function mergeSupportingImages(primary = [], fallback = [], maximum = 4) {
+    const merged = [];
+    const seen = new Set();
+    for (const image of [...(Array.isArray(primary) ? primary : []), ...(Array.isArray(fallback) ? fallback : [])]) {
+        if (!image || typeof image !== 'object') continue;
+        const identity = String(image.id || image.dataUrl || image.fileName || '').trim();
+        if (!identity || seen.has(identity)) continue;
+        seen.add(identity);
+        merged.push({ ...image });
+        if (merged.length >= maximum) break;
+    }
+    return merged;
 }
 
 export function conceptsForGeneration(concepts, generationId) {

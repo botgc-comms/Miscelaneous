@@ -1,8 +1,10 @@
 import {
     chooseNewestStoredSession,
     conceptsForGeneration,
-    getSessionContentTimestamp
-} from './poster-session-state.js?v=20260909-latest-concepts-1';
+    getSessionContentTimestamp,
+    mergeSupportingImages,
+    selectPreferredConcept
+} from './poster-session-state.js?v=20261123-durable-supporting-images-1';
 import {
     selectDiverseStyleVariationIds,
     updateStyleVariationHistory
@@ -306,6 +308,30 @@ async function persistSourceDesignArtwork(session) {
     }
 }
 
+function supportingArtworkOutputId(image, index) {
+    const stored = String(image?.outputId ?? '').trim();
+    return /^supporting-[1-4]$/.test(stored) ? stored : `supporting-${index + 1}`;
+}
+
+function nextSupportingArtworkOutputId(images) {
+    const used = new Set((images ?? []).map(image => String(image?.outputId ?? '').trim()));
+    for (let index = 1; index <= 4; index += 1) {
+        const outputId = `supporting-${index}`;
+        if (!used.has(outputId)) return outputId;
+    }
+    return null;
+}
+
+async function persistSupportingArtwork(session, image, index) {
+    if (!image || !isInlineArtworkSource(image.dataUrl)) return image?.dataUrl ?? null;
+    const outputId = supportingArtworkOutputId(image, index);
+    const storedArtwork = await writeServerArtwork(session.key, outputId, image.dataUrl);
+    image.outputId = outputId;
+    image.dataUrl = storedArtwork.url;
+    image.version = storedArtwork.version;
+    return storedArtwork.url;
+}
+
 function getArtworkVersion(artworkSource) {
     if (typeof artworkSource !== 'string' || !artworkSource) return null;
     try {
@@ -316,17 +342,32 @@ function getArtworkVersion(artworkSource) {
 }
 
 async function migrateInlineArtwork(session) {
+    let migrated = false;
     for (const [outputId, artworkSource] of [...session.artworkByOutput]) {
         if (!isInlineArtworkSource(artworkSource)) continue;
-        await persistCompletedArtwork(session, outputId, artworkSource);
+        const persisted = await persistCompletedArtwork(session, outputId, artworkSource);
+        migrated ||= !isInlineArtworkSource(persisted);
     }
     for (const concept of session.concepts) {
         if (!isInlineArtworkSource(concept.artworkSource)) continue;
-        await persistConceptArtwork(session, concept, concept.artworkSource);
+        const persisted = await persistConceptArtwork(session, concept, concept.artworkSource);
+        migrated ||= !isInlineArtworkSource(persisted);
     }
     if (isInlineArtworkSource(session.sourceDesign?.artworkSource)) {
-        await persistSourceDesignArtwork(session);
+        const persisted = await persistSourceDesignArtwork(session);
+        migrated ||= !isInlineArtworkSource(persisted);
     }
+    const supportingImages = session.form.supportingImages ?? [];
+    for (let index = 0; index < supportingImages.length; index += 1) {
+        if (!isInlineArtworkSource(supportingImages[index]?.dataUrl)) continue;
+        try {
+            await persistSupportingArtwork(session, supportingImages[index], index);
+            migrated = true;
+        } catch (error) {
+            console.warn(`Unable to persist supporting image ${index + 1}.`, error);
+        }
+    }
+    return migrated;
 }
 
 async function artworkSourceToDataUrl(artworkSource) {
@@ -402,7 +443,7 @@ function serialiseSession(session, includeInlineArtwork = true) {
 
     return {
         key: session.key,
-        schemaVersion: 11,
+        schemaVersion: 12,
         savedAt: new Date().toISOString(),
         contentUpdatedAt: session.contentUpdatedAt,
         selectedStyleId: session.selectedStyleId,
@@ -862,15 +903,16 @@ async function hydrateSession(session) {
             const serverRevision = Number(serverDocument?.revision) || 0;
             if (serverDocument?.session && serverRevision > session.serverRevision) {
                 const currentRecord = serialiseSession(session, true);
-                const newest = chooseNewestStoredSession(
-                    serverDocument.session,
-                    currentRecord,
-                    session.context?.cataloguePosterGenerationId
-                );
+                const newest = chooseNewestStoredSession(serverDocument.session, currentRecord);
                 session.serverRevision = serverRevision;
                 if (newest === serverDocument.session) {
-                    replaceSessionFromStored(session, serverDocument.session);
+                    replaceSessionFromStored(session, mergeStoredSupportingImages(serverDocument.session, currentRecord));
                     session.restoredFromStorage = true;
+                } else {
+                    session.form.supportingImages = mergeSupportingImages(
+                        session.form.supportingImages,
+                        serverDocument.session.form?.supportingImages
+                    );
                 }
             }
         } catch (error) {
@@ -899,17 +941,33 @@ async function hydrateSession(session) {
         console.warn('Unable to restore the browser-cached Communications Centre session.', error);
     }
 
-    const stored = chooseNewestStoredSession(
-        serverStored,
-        browserStored,
-        session.context?.cataloguePosterGenerationId
+    const newestStored = chooseNewestStoredSession(serverStored, browserStored);
+    const stored = mergeStoredSupportingImages(
+        newestStored,
+        newestStored === serverStored ? browserStored : serverStored
     );
     session.restoredFromStorage = applyStoredSession(session, stored);
     session.hydrated = true;
-    if (session.restoredFromStorage && stored === browserStored && stored !== serverStored) {
+    if (session.restoredFromStorage && newestStored === browserStored && newestStored !== serverStored) {
         scheduleSessionPersistence(session, false);
     }
     return session.restoredFromStorage;
+}
+
+function mergeStoredSupportingImages(primary, fallback) {
+    if (!primary || typeof primary !== 'object') return primary;
+    const supportingImages = mergeSupportingImages(
+        primary.form?.supportingImages,
+        fallback?.form?.supportingImages
+    );
+    if (supportingImages.length === 0) return primary;
+    return {
+        ...primary,
+        form: {
+            ...(primary.form ?? {}),
+            supportingImages
+        }
+    };
 }
 
 function replaceSessionFromStored(session, stored) {
@@ -1275,6 +1333,7 @@ export async function mountPosterStudio(context = {}) {
         additionalInstructionsHelp: document.querySelector('#additionalInstructionsHelp'),
         supportingUploadBox: document.querySelector('#supportingUploadBox'),
         supportingFilesInput: document.querySelector('#supportingFilesInput'),
+        supportingUploadError: document.querySelector('#supportingUploadError'),
         useLibraryReferences: document.querySelector('#useLibraryReferences'),
         supportingFilesList: document.querySelector('#supportingFilesList'),
         outputOptions: document.querySelector('#outputOptions'),
@@ -1433,7 +1492,25 @@ async function initialise(session) {
 
     renderStyles(session);
     renderOutputs(session);
-    await migrateInlineArtwork(session);
+    const migratedInlineArtwork = await migrateInlineArtwork(session);
+    if (migratedInlineArtwork) {
+        markSessionContentChanged(session);
+        await persistSession(session);
+    }
+    const preferredConcept = selectPreferredConcept(
+        session.concepts,
+        session.selectedConceptId,
+        session.generationSnapshot?.id
+    );
+    if (preferredConcept) {
+        if (!session.selectedConceptId) {
+            session.selectedConceptId = preferredConcept.id;
+            if (session.generationSnapshot) session.generationSnapshot.styleVariationId = preferredConcept.styleVariationId;
+            markSessionContentChanged(session);
+            await persistSession(session);
+        }
+        notifyCatalogueConceptReady(session, preferredConcept, session.context);
+    }
     await rebuildPersistedCanvases(session);
 
     applyFormToDom(session);
@@ -1541,9 +1618,15 @@ function wireEvents(session) {
         const input = event.target;
         const files = Array.from(input.files ?? []);
         if (files.length === 0) return;
-        await addSupportingFiles(session, files);
         input.value = '';
-        scheduleSessionPersistence(session);
+        showSupportingUploadError('');
+        try {
+            await addSupportingFiles(session, files);
+        } catch (error) {
+            showSupportingUploadError(error instanceof Error
+                ? error.message
+                : 'The supporting image could not be stored.');
+        }
     });
 
     const openSourceDesignPicker = () => {
@@ -1616,7 +1699,7 @@ function wireEvents(session) {
     elements.conceptResults?.addEventListener('click', event => {
         const selectButton = event.target.closest('[data-select-concept]');
         if (selectButton) {
-            selectConcept(session, selectButton.dataset.selectConcept);
+            void selectConcept(session, selectButton.dataset.selectConcept);
             return;
         }
         const retryButton = event.target.closest('[data-retry-concept]');
@@ -2281,8 +2364,20 @@ async function generateConcepts(session, isRegeneration) {
 
             setCampaignStatus(session, 'Choose a concept', 'ready');
             setWorkflowStep(session, 2);
+            const preferredConcept = selectPreferredConcept(
+                session.concepts,
+                session.selectedConceptId,
+                session.generationSnapshot?.id
+            );
+            if (preferredConcept && !session.selectedConceptId) {
+                session.selectedConceptId = preferredConcept.id;
+                session.generationSnapshot.styleVariationId = preferredConcept.styleVariationId;
+            }
             renderConceptChoices(session);
-            await persistSession(session);
+            const sharedSessionSaved = await persistSession(session);
+            if (sharedSessionSaved && preferredConcept) {
+                notifyCatalogueConceptReady(session, preferredConcept, session.context);
+            }
         } catch (error) {
             if (!generationController.signal.aborted) generationController.abort();
             if (error?.name !== 'AbortError' && error?.name !== 'TimeoutError') console.error(error);
@@ -2591,13 +2686,16 @@ async function generatePrimary(generation, isRegeneration, signal, safetyRecover
         }, signal);
 }
 
-function selectConcept(session, conceptId) {
+async function selectConcept(session, conceptId) {
     const concept = session.concepts.find(item => item.id === conceptId && item.artworkSource);
     if (!concept || session.isGenerating) return;
     session.selectedConceptId = concept.id;
     if (session.generationSnapshot) session.generationSnapshot.styleVariationId = concept.styleVariationId;
     renderConceptChoices(session);
-    scheduleSessionPersistence(session);
+    markSessionContentChanged(session);
+    if (await persistSession(session)) {
+        notifyCatalogueConceptReady(session, concept, session.context);
+    }
 }
 
 function renderConceptChoices(session) {
@@ -3216,21 +3314,37 @@ async function addSupportingFiles(session, files) {
     }
 
     const processed = [];
-    for (const file of acceptedFiles) {
+    for (let index = 0; index < acceptedFiles.length; index += 1) {
+        const file = acceptedFiles[index];
         if (!file.type.startsWith('image/')) {
             continue;
         }
 
         const dataUrl = await fileToDataUrl(file);
-        processed.push({
+        const outputId = nextSupportingArtworkOutputId([...existing, ...processed]);
+        if (!outputId) break;
+        const image = {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             fileName: file.name,
-            dataUrl
-        });
+            dataUrl,
+            outputId
+        };
+        await persistSupportingArtwork(session, image, existing.length + processed.length);
+        processed.push(image);
     }
 
     session.form.supportingImages = [...existing, ...processed].slice(0, 4);
+    markSessionContentChanged(session);
     renderSupportingFiles(session);
+    if (!await persistSession(session)) {
+        throw new Error('The supporting image was uploaded, but the shared event record changed before it could be attached. Reopen the event and add it again.');
+    }
+}
+
+function showSupportingUploadError(message) {
+    if (!elements.supportingUploadError) return;
+    elements.supportingUploadError.textContent = message;
+    elements.supportingUploadError.classList.toggle('hidden', !message);
 }
 
 function removeSupportingFile(session, fileId) {
@@ -3414,6 +3528,23 @@ function notifyCatalogueArtworkReady(session, output, generationContext) {
         } catch (error) {
             console.warn('Unable to store square catalogue artwork thumbnail.', error);
         }
+    }
+}
+
+function notifyCatalogueConceptReady(session, concept, generationContext) {
+    const artworkSource = concept?.artworkSource;
+    if (!isPersistedArtworkSource(artworkSource) || isInlineArtworkSource(artworkSource)) return;
+    if (typeof generationContext?.onArtworkReady !== 'function') return;
+    try {
+        generationContext.onArtworkReady(artworkSource, {
+            outputId: concept.id,
+            isSquare: false,
+            generationId: concept.generationId ?? session.generationSnapshot?.id ?? null,
+            generatedAt: session.generationSnapshot?.generatedAt ?? new Date().toISOString(),
+            preferred: true
+        });
+    } catch (error) {
+        console.warn('Unable to store the selected catalogue concept.', error);
     }
 }
 
