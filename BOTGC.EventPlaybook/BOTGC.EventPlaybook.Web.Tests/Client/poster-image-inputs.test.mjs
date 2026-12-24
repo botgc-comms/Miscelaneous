@@ -27,6 +27,32 @@ function buildRequester(fetch, FileReader) {
 const savedImage = '/api/poster/artwork?key=event-1&outputId=supporting-1&version=1';
 const imageData = 'data:image/png;base64,aW1hZ2U=';
 
+function readFunction(name) {
+    const match = new RegExp(`(?:async )?function ${name}\\(`).exec(source);
+    assert.ok(match, name);
+    return source.slice(match.index).split('\n}')[0] + '\n}';
+}
+
+test('explicit instructions to keep a face default to preserving the approved concept', () => {
+    const preserve = new Function(`${readFunction('shouldPreserveSelectedConcept')}; return shouldPreserveSelectedConcept;`)();
+    const session = { preserveSelectedConcept: null, form: { additionalInstructions: "You must not change the captain's face." } };
+    assert.equal(preserve(session), true);
+    assert.equal(preserve({ ...session, preserveSelectedConcept: false }), false);
+    assert.equal(preserve({ ...session, form: { additionalInstructions: 'Use a brighter palette.' } }), false);
+});
+
+test('a square export fits the entire portrait concept at its existing aspect ratio', async () => {
+    const drawCalls = [];
+    const context = { fillRect() {}, drawImage: (...args) => drawCalls.push(args) };
+    const canvas = { getContext: () => context, toDataURL: () => imageData };
+    const image = { naturalWidth: 720, naturalHeight: 1280 };
+    const size = new Function('document', 'loadImage', `
+        ${readFunction('sizeApprovedConcept')}; return sizeApprovedConcept;
+    `)({ createElement: () => canvas }, async () => image);
+    await size({ width: 1080, height: 1080 }, imageData);
+    assert.deepEqual(drawCalls, [[image, 236.25, 0, 607.5, 1080]]);
+});
+
 test('generation sends saved supporting images as image data and leaves the saved reference intact', async () => {
     const requests = [];
     class TestFileReader {

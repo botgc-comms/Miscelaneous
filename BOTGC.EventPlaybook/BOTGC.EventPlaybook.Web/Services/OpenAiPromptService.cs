@@ -156,7 +156,7 @@ public sealed class OpenAiPromptService(
         {
             Prompt = AppendVibrancyFinishingDirection(
                 AppendSelectedStyleAuthority(
-                    promptResult.Prompt,
+                    request.IsConceptPreview ? promptResult.Prompt : AppendProductionInstructions(promptResult.Prompt, request.AdditionalInstructions),
                     styleVariation,
                     preserveExistingArtwork: !request.IsConceptPreview)),
             Model = promptResult.Model
@@ -280,7 +280,7 @@ public sealed class OpenAiPromptService(
         {
             Prompt = AppendVibrancyFinishingDirection(
                 AppendSelectedStyleAuthority(
-                    promptResult.Prompt,
+                    AppendProductionInstructions(promptResult.Prompt, request.AdditionalInstructions),
                     styleVariation,
                     preserveExistingArtwork: true)),
             Model = promptResult.Model
@@ -408,6 +408,11 @@ public sealed class OpenAiPromptService(
             Model = _options.PromptModel
         };
     }
+
+    private static string AppendProductionInstructions(string prompt, string? instructions) =>
+        string.IsNullOrWhiteSpace(instructions)
+            ? prompt
+            : $"{prompt.TrimEnd()}\n\nOrganiser's exact creative instructions (apply to the artwork, not as poster copy):\n{instructions.Trim()}";
 
     private static string AppendVibrancyFinishingDirection(string prompt)
     {

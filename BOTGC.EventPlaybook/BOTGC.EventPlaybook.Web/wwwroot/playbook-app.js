@@ -6132,7 +6132,7 @@
       maybeOpenIntelligentGolfPlannerMatch(event);
     }
     if (state.activeView === 'artwork' && event) {
-      import('./poster-app.js?v=20261224-supporting-image-inputs-1')
+      import('./poster-app.js?v=20261224-preserve-approved-concept-1')
         .then(module => module.mountPosterStudio({
           eventId: event.id,
           eventName: event.name,
@@ -6554,10 +6554,11 @@
             </div>
           </aside>
           <section id="conceptSelectionPanel" class="panel concept-selection-panel hidden">
-            <div class="panel-heading compact"><div><p class="section-kicker">Choose the campaign idea</p><h2>Low-resolution concepts</h2><p class="panel-copy">These previews are for choosing the strongest composition and visual direction. The selected idea will be rebuilt at high resolution with exact event copy.</p></div><span id="conceptPreviewCount" class="status-pill neutral">0 of 3 ready</span></div>
+            <div class="panel-heading compact"><div><p class="section-kicker">Choose the campaign idea</p><h2>Low-resolution concepts</h2><p class="panel-copy">Choose a preview to produce in your selected formats.</p></div><span id="conceptPreviewCount" class="status-pill neutral">0 of 3 ready</span></div>
             <div id="conceptResults" class="concept-grid"></div>
             <div class="concept-selection-actions">
-              <p id="conceptSelectionMessage">Select the idea you want to take forward.</p>
+              <section aria-label="Production options"><p id="conceptSelectionMessage">Select the idea you want to take forward.</p>
+              <label><input id="preserveSelectedConcept" type="checkbox"> Keep the selected image unchanged</label></section>
               <div><button id="generateMoreConceptsButton" class="button button-secondary" type="button">Generate 3 new ideas</button><button id="produceSelectedConceptButton" class="button button-primary button-large" type="button" disabled>Produce selected concept</button></div>
             </div>
           </section>

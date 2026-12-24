@@ -60,6 +60,8 @@ function createSession(key, context) {
         primaryArtworkDataUrl: null,
         sourceDesign: null,
         generationOrigin: 'concept',
+        preserveSelectedConcept: null,
+        masterPreservesConcept: false,
         concepts: [],
         selectedConceptId: null,
         artworkByOutput: new Map(),
@@ -465,6 +467,8 @@ function serialiseSession(session, includeInlineArtwork = true) {
         primaryArtworkDataUrl,
         sourceDesign,
         generationOrigin: session.generationOrigin,
+        preserveSelectedConcept: session.preserveSelectedConcept,
+        masterPreservesConcept: session.masterPreservesConcept,
         artworkByOutput,
         failedOutputs: Object.fromEntries(session.failedOutputs),
         concepts,
@@ -518,6 +522,8 @@ function applyStoredSession(session, stored) {
     session.contentUpdatedAt = typeof stored.contentUpdatedAt === 'string'
         ? stored.contentUpdatedAt
         : null;
+    session.preserveSelectedConcept = typeof stored.preserveSelectedConcept === 'boolean' ? stored.preserveSelectedConcept : null;
+    session.masterPreservesConcept = stored.masterPreservesConcept === true;
     const storedGenerationWasInterrupted = stored.campaignStatus?.mode === 'generating'
         || stored.campaignStatus?.text === 'Generation interrupted';
 
@@ -1376,6 +1382,7 @@ export async function mountPosterStudio(context = {}) {
         conceptSelectionMessage: document.querySelector('#conceptSelectionMessage'),
         generateMoreConceptsButton: document.querySelector('#generateMoreConceptsButton'),
         produceSelectedConceptButton: document.querySelector('#produceSelectedConceptButton'),
+        preserveSelectedConcept: document.querySelector('#preserveSelectedConcept'),
         generatedArtworkPanel: document.querySelector('#generatedArtworkPanel'),
         generatedArtworkCount: document.querySelector('#generatedArtworkCount'),
         posterResults: document.querySelector('#posterResults'),
@@ -1625,7 +1632,11 @@ function wireEvents(session) {
     };
     elements.eventDescription.addEventListener('input', () => { capture(); updateAutomaticReferenceSelection(session); });
     elements.price.addEventListener('input', () => { capture(); updateAutomaticReferenceSelection(session); });
-    elements.additionalInstructions.addEventListener('input', () => { capture(); updateAutomaticReferenceSelection(session); });
+    elements.additionalInstructions.addEventListener('input', () => {
+        capture();
+        updateAutomaticReferenceSelection(session);
+        if (!session.isGenerating) renderConceptChoices(session);
+    });
     elements.refinementNotes.addEventListener('input', capture);
 
     elements.supportingFilesInput?.addEventListener('change', async event => {
@@ -1710,6 +1721,12 @@ function wireEvents(session) {
         : generateConcepts(session, true));
     elements.generateMoreConceptsButton?.addEventListener('click', () => generateConcepts(session, false));
     elements.produceSelectedConceptButton?.addEventListener('click', () => produceSelectedConcept(session));
+    elements.preserveSelectedConcept?.addEventListener('change', event => {
+        session.preserveSelectedConcept = event.target.checked;
+        markSessionContentChanged(session);
+        renderConceptChoices(session);
+        scheduleSessionPersistence(session);
+    });
     elements.conceptResults?.addEventListener('click', event => {
         const selectButton = event.target.closest('[data-select-concept]');
         if (selectButton) {
@@ -2438,12 +2455,13 @@ async function produceSelectedConcept(session) {
 
     session.generationSnapshot.styleVariationId = selectedConcept.styleVariationId;
     session.generationSnapshot.selectedOutputIds = [...session.selectedOutputIds];
-    const selectedConceptDataUrl = await artworkSourceToDataUrl(selectedConcept.artworkSource);
+    session.generationSnapshot.form.additionalInstructions = session.form.additionalInstructions;
+    const preserveConcept = shouldPreserveSelectedConcept(session);
     const generation = {
         snapshot: session.generationSnapshot,
         supportingImages: buildSupportingImagesPayload(session, session.generationSnapshot.referenceSelection),
         previousArtworkDataUrl: session.primaryArtworkDataUrl,
-        selectedConceptDataUrl
+        preserveConcept
     };
     const generationContext = session.context;
     const generationController = new AbortController();
@@ -2466,20 +2484,22 @@ async function produceSelectedConcept(session) {
     session.generationPromise = (async () => {
         try {
             const primaryOutput = getPrimaryOutput(session);
-            setProgressState(session, 'primary', 'active', 'Rendering high resolution');
-            const primaryResponse = await generatePrimaryWithSafetyRecovery(
-                session,
-                generation,
-                isRegeneration,
-                generationController.signal
+            generation.selectedConceptDataUrl = await artworkSourceToDataUrl(
+                selectedConcept.artworkSource, generationController.signal, 'the selected concept'
             );
-            const masterArtworkDataUrl = primaryResponse.dataUrl;
+            setProgressState(session, 'primary', 'active', preserveConcept ? 'Sizing the selected image' : 'Rendering high resolution');
+            const masterArtworkDataUrl = preserveConcept
+                ? await sizeApprovedConcept(primaryOutput, generation.selectedConceptDataUrl)
+                : (await generatePrimaryWithSafetyRecovery(session, generation, isRegeneration, generationController.signal)).dataUrl;
+            if (generationController.signal.aborted) throw createGenerationError('AbortError', 'Production cancelled.');
+            await composeOutput(session, primaryOutput, masterArtworkDataUrl);
             generatedNewPrimary = true;
+            session.masterPreservesConcept = preserveConcept;
+            markSessionContentChanged(session);
             session.primaryArtworkDataUrl = masterArtworkDataUrl;
             session.artworkByOutput.set(primaryOutput.id, masterArtworkDataUrl);
 
             setProgressState(session, 'compose', 'active', 'Sizing');
-            await composeOutput(session, primaryOutput, masterArtworkDataUrl);
             renderCampaignResults(session);
             setProgressState(session, 'primary', 'complete', 'Complete');
             setProgressState(session, 'compose', 'active', 'Master ready');
@@ -2712,6 +2732,13 @@ async function selectConcept(session, conceptId) {
     }
 }
 
+function shouldPreserveSelectedConcept(session) {
+    if (session.preserveSelectedConcept !== null) return session.preserveSelectedConcept;
+    const brief = [session.form.additionalInstructions, session.form.refinementNotes,
+        session.generationSnapshot?.form?.additionalInstructions, session.generationSnapshot?.form?.refinementNotes].join('\n');
+    return /\b(?:do\s+not|don[’']t|never|must\s+not)\s+(?:change|alter|redraw|modify|retouch|replace)\b[^.!?\n]{0,100}\b(?:face|facial features|likeness)\b|\b(?:preserve|retain|keep|leave)\b[^.!?\n]{0,90}\b(?:face|facial features|likeness)\b|\b(?:face|facial features|likeness)\b[^.!?\n]{0,60}\bunchanged\b/i.test(brief);
+}
+
 function renderConceptChoices(session) {
     if (!elements.conceptSelectionPanel || !elements.conceptResults) return;
     const hasConceptBatch = session.concepts.length > 0;
@@ -2743,8 +2770,15 @@ function renderConceptChoices(session) {
     }).join('');
 
     const selected = session.concepts.find(concept => concept.id === session.selectedConceptId && concept.artworkSource);
+    const preserveConcept = shouldPreserveSelectedConcept(session);
+    if (elements.preserveSelectedConcept) {
+        elements.preserveSelectedConcept.checked = preserveConcept;
+        elements.preserveSelectedConcept.disabled = session.isGenerating;
+    }
     elements.conceptSelectionMessage.textContent = selected
-        ? `Concept ${selected.index + 1} is selected. It will be re-rendered as the high-resolution master before the other formats are created.`
+        ? preserveConcept
+            ? `Concept ${selected.index + 1} is selected. The poster will be resized with borders where needed, preserving the face, layout and text in the preview.`
+            : `Concept ${selected.index + 1} is selected. It will be re-rendered as the high-resolution master before the other formats are created.`
         : readyCount > 0
             ? failedCount > 0
                 ? 'Choose any completed concept, or retry an unfinished idea first.'
@@ -2851,16 +2885,19 @@ async function generateVariantBatch(session, generation, outputs, masterArtworkD
         if (signal.aborted) throw createGenerationError('AbortError', 'Generation cancelled. Completed artwork has been kept.');
         let persistedArtworkSource = null;
         try {
-            const generatedVariant = await generateVariantWithAutomaticRetry(
-                generation,
-                output,
-                masterArtworkDataUrl,
-                signal,
-                session
-            );
-            session.artworkByOutput.set(output.id, generatedVariant.dataUrl);
-            await composeOutput(session, output, generatedVariant.dataUrl);
-            persistedArtworkSource = await persistCompletedArtwork(session, output.id, generatedVariant.dataUrl);
+            const variantSource = generation.preserveConcept
+                ? await sizeApprovedConcept(output, generation.selectedConceptDataUrl ?? masterArtworkDataUrl)
+                : (await generateVariantWithAutomaticRetry(
+                    generation,
+                    output,
+                    masterArtworkDataUrl,
+                    signal,
+                    session
+                )).dataUrl;
+            if (signal.aborted) throw createGenerationError('AbortError', 'Production cancelled.');
+            await composeOutput(session, output, variantSource);
+            session.artworkByOutput.set(output.id, variantSource);
+            persistedArtworkSource = await persistCompletedArtwork(session, output.id, variantSource);
             session.failedOutputs.delete(output.id);
             completedVariants += 1;
         } catch (error) {
@@ -3014,7 +3051,8 @@ async function retryMissingFormats(session) {
     const generation = {
         snapshot: session.generationSnapshot,
         supportingImages: buildSupportingImagesPayload(session),
-        previousArtworkDataUrl: masterArtworkSource
+        previousArtworkDataUrl: masterArtworkSource,
+        preserveConcept: session.masterPreservesConcept
     };
     const generationController = new AbortController();
     session.generationAbortController = generationController;
@@ -3495,6 +3533,22 @@ async function readApiResponse(response) {
     }
 
     return body;
+}
+
+async function sizeApprovedConcept(output, artworkSource) {
+    const image = await loadImage(artworkSource);
+    const canvas = document.createElement('canvas');
+    canvas.width = output.width;
+    canvas.height = output.height;
+    const context = canvas.getContext('2d');
+    const scale = Math.min(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
+    const width = image.naturalWidth * scale;
+    const height = image.naturalHeight * scale;
+    context.fillStyle = '#102d36';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(image, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+    return canvas.toDataURL('image/png');
 }
 
 async function composeOutput(session, output, artworkDataUrl) {

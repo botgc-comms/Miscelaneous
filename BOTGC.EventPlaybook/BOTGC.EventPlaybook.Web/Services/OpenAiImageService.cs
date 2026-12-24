@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using BOTGC.EventPlaybook.Models;
 using BOTGC.EventPlaybook.Options;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Options;
 
 namespace BOTGC.EventPlaybook.Services;
@@ -14,7 +15,8 @@ public sealed class OpenAiImageService(
     IPosterConfigurationService posterConfiguration,
     IImagePromptService promptService,
     IOptions<OpenAiOptions> options,
-    ILogger<OpenAiImageService> logger) : IOpenAiImageService
+    ILogger<OpenAiImageService> logger,
+    IPosterSessionStore? posterSessionStore = null) : IOpenAiImageService
 {
     private const string ConceptPreviewSize = "720x1280";
     private const int MaximumUploadedDesignBytes = 40 * 1024 * 1024;
@@ -268,7 +270,7 @@ public sealed class OpenAiImageService(
         var imageIndex = 0;
         foreach (var sourceImage in sourceImages.Where(x => !string.IsNullOrWhiteSpace(x.DataUrl)))
         {
-            var imagePayload = DecodeDataUrl(sourceImage.DataUrl);
+            var imagePayload = await ReadEditInputAsync(sourceImage, cancellationToken);
             var imageContent = new ByteArrayContent(imagePayload.Bytes);
             imageContent.Headers.ContentType = new MediaTypeHeaderValue(imagePayload.ContentType);
             form.Add(imageContent, "image[]", BuildSafeFileName(sourceImage.FileName, imagePayload.FileExtension, imageIndex));
@@ -298,6 +300,37 @@ public sealed class OpenAiImageService(
         }
 
         return ParseImageResponse(body, promptResult);
+    }
+
+    private async Task<ImagePayload> ReadEditInputAsync(
+        SupportingImageReference image,
+        CancellationToken cancellationToken)
+    {
+        if (!image.DataUrl.StartsWith("/api/poster/artwork?", StringComparison.Ordinal))
+        {
+            return DecodeDataUrl(image.DataUrl);
+        }
+
+        // Older browser tabs can still send a saved reference instead of inline image data.
+        // Read only from the local artwork store, never fetch a URL supplied by the client.
+        var query = QueryHelpers.ParseQuery(image.DataUrl["/api/poster/artwork".Length..]);
+        var key = query["key"].ToString();
+        var outputId = query["outputId"].ToString();
+        var version = query["version"].ToString();
+        if (posterSessionStore is null || string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(version) ||
+            outputId is not ("supporting-1" or "supporting-2" or "supporting-3" or "supporting-4"))
+        {
+            throw new InvalidOperationException($"The saved supporting image ‘{image.FileName}’ could not be loaded.");
+        }
+
+        var artwork = await posterSessionStore.GetArtworkAsync(key, outputId, version, cancellationToken);
+        if (artwork is null)
+        {
+            throw new InvalidOperationException($"The saved supporting image ‘{image.FileName}’ is missing. Attach it again before retrying.");
+        }
+
+        var bytes = await File.ReadAllBytesAsync(artwork.Path, cancellationToken);
+        return new ImagePayload(bytes, artwork.ContentType, GuessFileExtension(artwork.ContentType));
     }
 
     private async Task<GeneratedArtworkResponse> EditUploadedDesignAsync(
