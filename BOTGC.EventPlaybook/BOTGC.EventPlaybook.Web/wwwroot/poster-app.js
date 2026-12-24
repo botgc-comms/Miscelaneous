@@ -370,14 +370,13 @@ async function migrateInlineArtwork(session) {
     return migrated;
 }
 
-async function artworkSourceToDataUrl(artworkSource) {
+async function artworkSourceToDataUrl(artworkSource, signal, label = 'saved campaign artwork') {
     if (isInlineArtworkSource(artworkSource)) return artworkSource;
-    if (!isPersistedArtworkSource(artworkSource)) {
-        throw new Error('The saved campaign reference could not be loaded. Generate a new digital-screen master to continue.');
-    }
-    const response = await fetch(artworkSource, { cache: 'no-store' });
-    if (!response.ok) {
-        throw new Error('The saved digital-screen master is unavailable. Generate a new master to continue.');
+    const unavailableMessage = `Could not load ${label}. If it is missing, attach the image again before retrying.`;
+    if (!isPersistedArtworkSource(artworkSource)) throw new Error(unavailableMessage);
+    const response = await fetch(artworkSource, { cache: 'no-store', signal });
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) {
+        throw new Error(unavailableMessage);
     }
     const blob = await response.blob();
     return new Promise((resolve, reject) => {
@@ -386,6 +385,21 @@ async function artworkSourceToDataUrl(artworkSource) {
         reader.onerror = () => reject(reader.error ?? new Error('The saved campaign reference could not be read.'));
         reader.readAsDataURL(blob);
     });
+}
+
+async function preparePosterImageInputs(payload, signal) {
+    if (!payload.supportingImages?.length) return payload;
+
+    const supportingImages = await Promise.all(payload.supportingImages.map(async image => ({
+        ...image,
+        dataUrl: await artworkSourceToDataUrl(
+            image.dataUrl,
+            signal,
+            `the supporting image “${image.fileName || image.title || 'unnamed image'}”`
+        )
+    })));
+
+    return { ...payload, supportingImages };
 }
 
 function serialiseSession(session, includeInlineArtwork = true) {
@@ -3408,10 +3422,11 @@ async function postPosterRequest(url, payload, sessionSignal) {
     }, POSTER_REQUEST_TIMEOUT_MS);
 
     try {
+        const requestPayload = await preparePosterImageInputs(payload, requestController.signal);
         const response = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
+            body: JSON.stringify(requestPayload),
             signal: requestController.signal
         });
 

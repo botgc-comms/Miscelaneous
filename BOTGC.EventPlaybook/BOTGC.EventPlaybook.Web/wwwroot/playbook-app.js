@@ -6132,7 +6132,7 @@
       maybeOpenIntelligentGolfPlannerMatch(event);
     }
     if (state.activeView === 'artwork' && event) {
-      import('./poster-app.js?v=20261123-durable-supporting-images-1')
+      import('./poster-app.js?v=20261224-supporting-image-inputs-1')
         .then(module => module.mountPosterStudio({
           eventId: event.id,
           eventName: event.name,

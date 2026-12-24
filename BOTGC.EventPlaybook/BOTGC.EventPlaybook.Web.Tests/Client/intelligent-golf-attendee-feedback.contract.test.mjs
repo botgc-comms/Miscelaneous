@@ -45,5 +45,5 @@ test('sending feedback previews fresh bookings and requires explicit confirmatio
 
 test('the booking-feedback release is cache-busted', () => {
   assert.match(indexSource, /playbook\.css\?v=20261026-member-email-images-1/);
-  assert.match(indexSource, /playbook-app\.js\?v=20261110-catalogue-artwork-self-heal-1/);
+  assert.match(indexSource, /playbook-app\.js\?v=20261224-supporting-image-inputs-1/);
 });
